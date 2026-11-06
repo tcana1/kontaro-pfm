@@ -11,6 +11,7 @@ from src.sources.pluggy.provider import (
     AUTO_INVESTMENT_CATEGORY,
     INVOICE_PAYMENT_CATEGORY,
     PluggyProvider,
+    _bill_closings,
     _clean_bank_payee,
     _clean_payee,
     _fix_encoding,
@@ -184,6 +185,68 @@ class TestPaymentDateForCredit:
     def test_none_forecast_returns_tx_date(self):
         d = date(2026, 9, 8)
         assert _payment_date_for_credit(d, {"billForecastDate": None}) == d
+
+
+# Bills as /bills reports them: Oct closed 2026-10-01, Sep closed 2026-09-01.
+CLOSINGS = [(date(2026, 9, 8), date(2026, 9, 1)), (date(2026, 10, 8), date(2026, 10, 1))]
+
+
+class TestPaymentDateForCreditWithBills:
+    meta = {"billForecastDate": "2026-11"}
+
+    def test_refund_inside_open_cycle_keeps_its_date(self):
+        # LATAM refund: dated 2026-10-17, belongs to the Nov bill (cycle opened 2026-10-01)
+        assert _payment_date_for_credit(date(2026, 10, 17), self.meta, CLOSINGS) == date(2026, 10, 17)
+
+    def test_refund_on_closing_day_keeps_its_date(self):
+        assert _payment_date_for_credit(date(2026, 10, 1), self.meta, CLOSINGS) == date(2026, 10, 1)
+
+    def test_retroactive_rounding_before_cycle_moves_to_first_of_forecast(self):
+        assert _payment_date_for_credit(date(2026, 9, 21), self.meta, CLOSINGS) == date(2026, 11, 1)
+
+    def test_no_bills_falls_back_to_first_of_forecast(self):
+        assert _payment_date_for_credit(date(2026, 10, 17), self.meta, None) == date(2026, 11, 1)
+        assert _payment_date_for_credit(date(2026, 10, 17), self.meta, []) == date(2026, 11, 1)
+
+    def test_no_earlier_bill_falls_back_to_first_of_forecast(self):
+        assert _payment_date_for_credit(date(2026, 8, 17), {"billForecastDate": "2026-09"}, CLOSINGS[:1]) == date(2026, 9, 1)
+
+    def test_bill_closings_skips_entries_without_dates(self):
+        bills = [{"dueDate": "2026-10-08T00:00:00.000Z", "billClosingDate": "2026-10-01T00:00:00.000Z"},
+                 {"id": "tx-like", "date": "2026-10-01"}]
+        assert _bill_closings(bills) == [(date(2026, 10, 8), date(2026, 10, 1))]
+
+
+class TestFetchUsesBillsForCredits:
+    def _fetch(self, bills):
+        credit = {"id": "latam", "date": "2026-10-17T03:00:00.000Z", "description": "LATAM",
+                  "amount": -4478.88, "type": "CREDIT", "status": "POSTED", "currencyCode": "BRL",
+                  "creditCardMetadata": {"billForecastDate": "2026-11"}}
+
+        def fake_get(path, key):
+            if path.startswith("/bills"):
+                if isinstance(bills, Exception):
+                    raise bills
+                return {"results": bills}
+            return {"results": [credit], "next": None}
+
+        with patch("src.sources.pluggy.provider._get_api_key", return_value="key"), \
+             patch("src.sources.pluggy.provider._pluggy_get", side_effect=fake_get), \
+             patch("src.sources.pluggy.provider.date") as mock_date:
+            mock_date.today.return_value = date(2026, 10, 20)
+            mock_date.fromisoformat = date.fromisoformat
+            mock_date.side_effect = date
+            provider = PluggyProvider("cid", "csec", tz="UTC")
+            return provider.fetch_transactions("acct", date(2026, 10, 1))
+
+    def test_open_bill_refund_is_imported_with_its_date(self):
+        bills = [{"dueDate": "2026-10-08T00:00:00.000Z", "billClosingDate": "2026-10-01T00:00:00.000Z"}]
+        txs = self._fetch(bills)
+        assert [t.payment_date for t in txs] == [date(2026, 10, 17)]
+
+    def test_bills_failure_keeps_old_behavior(self):
+        import urllib.error
+        assert self._fetch(urllib.error.URLError("boom")) == []
 
 
 # ── should_import ─────────────────────────────────────────────────────────────

@@ -9,9 +9,9 @@ import pytest
 from src.processing.transaction_model import Transaction, TransactionSplit
 from src.sources.pluggy.base import PfmTransaction
 from src.sources.pluggy.sync import (
+    CARD_DATE_MARGIN_DAYS,
     DAILY_WINDOW_DAYS,
     INITIAL_BACKFILL_DAYS,
-    CARD_DATE_MARGIN_DAYS,
     SYNC_MARGIN_DAYS,
     _to_transaction,
     sync_account,
