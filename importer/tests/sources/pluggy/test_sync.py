@@ -11,6 +11,7 @@ from src.sources.pluggy.base import PfmTransaction
 from src.sources.pluggy.sync import (
     DAILY_WINDOW_DAYS,
     INITIAL_BACKFILL_DAYS,
+    CARD_DATE_MARGIN_DAYS,
     SYNC_MARGIN_DAYS,
     _to_transaction,
     sync_account,
@@ -243,7 +244,21 @@ class TestSyncAccountDailyCreditCard:
         created_call = next(c for c in calls if "created_at_from" in c.kwargs)
         dated_call = next(c for c in calls if "created_at_from" not in c.kwargs)
         assert created_call.kwargs["created_at_from"] == MARKER - MARGIN
-        assert dated_call.args[1] == MARKER.date() - MARGIN
+        assert dated_call.args[1] == MARKER.date() - timedelta(days=CARD_DATE_MARGIN_DAYS)
+
+    def test_date_window_reaches_installment_redated_at_bill_close(self):
+        # Closed 2026-09-01; sync marker right after; Pluggy re-dated the
+        # installment to 2026-08-02 keeping an old createdAt.
+        marker = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+        provider = _make_provider()
+        with patch("src.sources.pluggy.sync._db") as mock_db, \
+             patch("src.sources.pluggy.sync.import_service"):
+            _db_with(mock_db, state={"last_synced_created_at": marker})
+            sync_account(_make_account("credit_card"), provider, None, mode="daily", dry_run=False)
+
+        dated_call = next(c for c in provider.fetch_transactions.call_args_list
+                          if "created_at_from" not in c.kwargs)
+        assert dated_call.args[1] <= date(2026, 8, 2)
 
     def test_does_not_call_bills_endpoint(self):
         provider = _make_provider()

@@ -40,6 +40,10 @@ from src.sources.pluggy.provider import PfmTransaction, PluggyProvider
 INITIAL_BACKFILL_DAYS = 60
 DAILY_WINDOW_DAYS = 7
 SYNC_MARGIN_DAYS = 2
+# On bill close Pluggy rewrites an installment's `date` into the cycle that just
+# closed (~a month back) while keeping its old createdAt, so only a date window
+# reaching a full cycle behind the marker catches it.
+CARD_DATE_MARGIN_DAYS = 40
 
 
 def _to_transaction(tx: PfmTransaction) -> Transaction:
@@ -93,7 +97,7 @@ def _fetch(account: dict, provider: PluggyProvider, import_from, mode: str,
         return provider.fetch_transactions(pluggy_id, date_from, account_type), True
 
     created_from = marker - margin
-    date_from = marker.date() - margin
+    date_from = marker.date() - timedelta(days=CARD_DATE_MARGIN_DAYS)
     print(f"  Fetching created since {created_from:%Y-%m-%d %H:%M} and dated since {date_from}")
     created = provider.fetch_transactions(pluggy_id, account_type=account_type, created_at_from=created_from)
     dated = provider.fetch_transactions(pluggy_id, date_from, account_type)
