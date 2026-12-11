@@ -1,6 +1,6 @@
 """Open Finance connector config, accounts, and sync state."""
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from src.context import get_user_id
@@ -100,6 +100,24 @@ def get_connector_accounts(connector_id: str) -> list[dict]:
             WHERE ca.connector_id = %s AND ca.user_id = %s
         """, (connector_id, get_user_id()))
         return [dict(r) for r in cur.fetchall()]
+
+
+def count_transactions_without_source_id(connector_id: str, from_date: date) -> int:
+    """Transactions in the connector's accounts that carry no statement_identifier
+    (PDF/manual imports), dated on/after from_date. A re-sync window that reaches
+    these rows imports their Pluggy copies as duplicates: the dedupe hash includes
+    statement_identifier, so a sourced and an unsourced row never collide."""
+    with db_cursor() as cur:
+        cur.execute("""
+            SELECT COUNT(*)
+            FROM transactions t
+            JOIN connector_accounts ca ON ca.account_id = t.account_id
+            WHERE ca.connector_id = %s
+              AND ca.user_id = %s
+              AND t.statement_identifier IS NULL
+              AND t.payment_date >= %s
+        """, (connector_id, get_user_id(), from_date))
+        return cur.fetchone()[0]
 
 
 def get_connector_sync_state(connector_account_id: str) -> dict:

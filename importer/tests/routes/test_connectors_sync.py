@@ -1,6 +1,7 @@
 """HTTP-level tests for POST /connectors/{id}/sync — focused on the optional date_from body."""
 
 import hashlib
+from datetime import date
 from unittest.mock import patch
 
 import pytest
@@ -39,6 +40,7 @@ def _connector_row():
 def mock_connector_setup():
     with patch("src.routes.connectors.db_handler.get_connector", return_value=_connector_row()), \
          patch("src.routes.connectors.db_handler.get_connector_accounts", return_value=[{"id": 1, "name": "Acct"}]), \
+         patch("src.routes.connectors.db_handler.count_transactions_without_source_id", return_value=0), \
          patch("src.routes.connectors.crypto.decrypt", return_value="secret"), \
          patch("src.routes.connectors.context.get_user_id", return_value=_TEST_USER_ID), \
          patch("src.sources.pluggy.provider.PluggyProvider.__init__", return_value=None), \
@@ -65,6 +67,47 @@ def test_sync_with_valid_date_from_accepted(test_client, mock_connector_setup):
         "/connectors/conn-1/sync", headers=_headers(), json={"date_from": "2026-01-15"}
     )
     assert response.status_code == 202
+
+
+def test_sync_without_import_from_rejects_when_unsourced_rows_exist(test_client, mock_connector_setup):
+    # _connector_row() has import_from=None: no floor, so a window reaching
+    # PDF/manual-imported months would duplicate them.
+    with patch("src.routes.connectors.db_handler.count_transactions_without_source_id",
+               return_value=37) as mock_count:
+        response = test_client.post(
+            "/connectors/conn-1/sync", headers=_headers(), json={"date_from": "2026-01-15"}
+        )
+
+    assert response.status_code == 422
+    assert "would be duplicated" in response.json()["detail"]
+    mock_count.assert_called_once()
+    mock_connector_setup.assert_not_called()
+
+
+def test_sync_without_import_from_passes_when_no_unsourced_rows(test_client, mock_connector_setup):
+    with patch("src.routes.connectors.db_handler.count_transactions_without_source_id",
+               return_value=0):
+        response = test_client.post(
+            "/connectors/conn-1/sync", headers=_headers(), json={"date_from": "2026-01-15"}
+        )
+
+    assert response.status_code == 202
+
+
+def test_sync_with_import_from_skips_the_unsourced_check(test_client, mock_connector_setup):
+    floored_connector = _connector_row()
+    floored_connector["import_from"] = date(2026, 9, 1)
+
+    with patch("src.routes.connectors.db_handler.get_connector",
+               return_value=floored_connector), \
+         patch("src.routes.connectors.db_handler.count_transactions_without_source_id") as mock_count:
+        response = test_client.post(
+            "/connectors/conn-1/sync", headers=_headers(), json={"date_from": "2026-01-15"}
+        )
+
+    assert response.status_code == 202
+    mock_count.assert_not_called()
+
 
 
 def test_sync_connector_not_found(test_client):

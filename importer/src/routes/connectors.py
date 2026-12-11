@@ -158,14 +158,31 @@ async def trigger_connector_sync(
     if not accounts:
         raise HTTPException(status_code=422, detail="Connector has no account mappings")
 
+    import_from = connector.get("import_from")
+    date_from_override = body.date_from if body else None
+
+    # Without an import_from floor every row in the requested window is a
+    # candidate, including months that arrived by PDF/manual import — those
+    # carry no Pluggy id, so nothing dedupes against them and the re-sync
+    # would insert duplicates. Refuse instead of silently doing it.
+    if date_from_override and not import_from:
+        unsourced = db_handler.count_transactions_without_source_id(connector_id, date_from_override)
+        if unsourced:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{unsourced} transactions dated on/after {date_from_override} in this "
+                    "connector's accounts were imported without a Pluggy id and would be "
+                    "duplicated by this re-sync. Set the connector's import-from date first."
+                ),
+            )
+
     client_secret = decrypt(connector["client_secret_enc"])
     provider = PluggyProvider(
         client_id=connector["client_id"],
         client_secret=client_secret,
         tz=connector["timezone"],
     )
-    import_from = connector.get("import_from")
-    date_from_override = body.date_from if body else None
     user_id = context.get_user_id()
 
     def _run():

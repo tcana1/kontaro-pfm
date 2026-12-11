@@ -163,10 +163,11 @@ const ClearableDateInput: React.FC<{ value: string; onChange: (v: string) => voi
 
 const ResyncButton: React.FC<{
   defaultDate: string;
+  importFrom?: string | null;
   disabled?: boolean;
   isPending: boolean;
   onConfirm: (dateFrom: string) => Promise<unknown>;
-}> = ({ defaultDate, disabled, isPending, onConfirm }) => {
+}> = ({ defaultDate, importFrom, disabled, isPending, onConfirm }) => {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [dateFrom, setDateFrom] = useState(defaultDate);
@@ -190,6 +191,15 @@ const ResyncButton: React.FC<{
           <p className="text-xs text-muted-foreground">
             {t('Re-fetches transactions from this date through today. Existing transactions are not duplicated.')}
           </p>
+          {importFrom ? (
+            <p className="text-xs text-muted-foreground">
+              {t('Rows dated before {{date}} are discarded by the connector floor — except late-reported credits, which land on the bill they belong to.', { date: importFrom })}
+            </p>
+          ) : (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              {t('No import-from floor is set: everything in the window is imported, so months that arrived by PDF would be duplicated.')}
+            </p>
+          )}
         </div>
         <HybridDateInput value={dateFrom} onChange={setDateFrom} size="default" />
         <Button
@@ -1129,6 +1139,7 @@ const ConnectorsSettings: React.FC = () => {
                         </Button>
                         <ResyncButton
                           defaultDate={connector.import_from ?? toISODateString(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))}
+                          importFrom={connector.import_from}
                           disabled={!canEnable}
                           isPending={resyncMutation.isPending}
                           onConfirm={(dateFrom) => resyncMutation.mutateAsync({ id: connector.id, dateFrom })}

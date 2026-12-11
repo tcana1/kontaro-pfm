@@ -37,6 +37,7 @@ from src.database.categories import (
 )
 from src.database.connection import db_connection, db_cursor, get_db_connection
 from src.database.connectors import (
+    count_transactions_without_source_id,
     create_connector,
     delete_connector,
     get_all_enabled_connectors,
@@ -83,6 +84,7 @@ __all__ = [
     "InsertResult",
     "abort_stale_batches",
     "add_pdf_password",
+    "count_transactions_without_source_id",
     "create_and_fail_batch",
     "create_connector",
     "create_import_batch",
