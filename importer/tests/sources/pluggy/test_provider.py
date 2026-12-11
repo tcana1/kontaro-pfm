@@ -12,6 +12,7 @@ from src.sources.pluggy.provider import (
     INVOICE_PAYMENT_CATEGORY,
     PluggyProvider,
     _bill_closings,
+    _bill_due_dates,
     _clean_bank_payee,
     _clean_payee,
     _fix_encoding,
@@ -217,11 +218,54 @@ class TestPaymentDateForCreditWithBills:
         assert _bill_closings(bills) == [(date(2026, 10, 8), date(2026, 10, 1))]
 
 
+class TestPaymentDateForCreditWithBillId:
+    """Pluggy leaves billForecastDate null on credits it reports late (a refund attached
+    to a bill months after the purchase). The bill id is still there: use its month."""
+
+    def test_backdated_refund_moves_to_first_of_bill_month(self):
+        # C6: refund dated 2026-01-26, reported in the Nov bill (due 2026-11-10)
+        assert _payment_date_for_credit(
+            date(2026, 1, 26), {}, CLOSINGS, date(2026, 11, 10)
+        ) == date(2026, 11, 1)
+
+    def test_refund_inside_the_bill_cycle_keeps_its_date(self):
+        # Itaú: credit dated 2026-11-13 in the Dec bill, cycle opened 2026-10-01
+        assert _payment_date_for_credit(
+            date(2026, 11, 13), {}, CLOSINGS, date(2026, 12, 8)
+        ) == date(2026, 11, 13)
+
+    def test_refund_in_the_bill_month_keeps_its_date(self):
+        assert _payment_date_for_credit(
+            date(2026, 11, 20), {}, CLOSINGS, date(2026, 11, 10)
+        ) == date(2026, 11, 20)
+
+    def test_no_bill_id_keeps_tx_date(self):
+        assert _payment_date_for_credit(date(2026, 1, 26), {}) == date(2026, 1, 26)
+
+    def test_no_closings_falls_back_to_first_of_bill_month(self):
+        assert _payment_date_for_credit(
+            date(2026, 1, 26), {}, None, date(2026, 11, 10)
+        ) == date(2026, 11, 1)
+
+    def test_forecast_still_wins_over_bill_id(self):
+        # Itaú LATAM case: forecast present, its month is the one that counts
+        meta = {"billForecastDate": "2026-11"}
+        assert _payment_date_for_credit(
+            date(2026, 9, 21), meta, CLOSINGS, date(2026, 12, 8)
+        ) == date(2026, 11, 1)
+
+    def test_bill_due_dates_maps_id_to_due_date(self):
+        bills = [{"id": "b1", "dueDate": "2026-11-10T00:00:00.000Z"},
+                 {"id": "b2", "billClosingDate": "2026-12-04T00:00:00.000Z"}]
+        assert _bill_due_dates(bills) == {"b1": date(2026, 11, 10)}
+
+
 class TestFetchUsesBillsForCredits:
-    def _fetch(self, bills):
-        credit = {"id": "latam", "date": "2026-10-17T03:00:00.000Z", "description": "LATAM",
-                  "amount": -4478.88, "type": "CREDIT", "status": "POSTED", "currencyCode": "BRL",
-                  "creditCardMetadata": {"billForecastDate": "2026-11"}}
+    def _fetch(self, bills, credit=None):
+        credit = credit or {
+            "id": "latam", "date": "2026-10-17T03:00:00.000Z", "description": "LATAM",
+            "amount": -4478.88, "type": "CREDIT", "status": "POSTED", "currencyCode": "BRL",
+            "creditCardMetadata": {"billForecastDate": "2026-11"}}
 
         def fake_get(path, key):
             if path.startswith("/bills"):
@@ -247,6 +291,25 @@ class TestFetchUsesBillsForCredits:
     def test_bills_failure_keeps_old_behavior(self):
         import urllib.error
         assert self._fetch(urllib.error.URLError("boom")) == []
+
+    def test_backdated_refund_uses_the_bill_it_belongs_to(self):
+        # No billForecastDate; billId points at the bill due 2026-10-08 (closed 2026-10-01)
+        bills = [{"id": "oct", "dueDate": "2026-10-08T00:00:00.000Z",
+                  "billClosingDate": "2026-10-01T00:00:00.000Z"}]
+        credit = {"id": "refund", "date": "2026-01-26T03:00:00.000Z", "description": "Refund",
+                  "amount": -159.66, "type": "CREDIT", "status": "POSTED", "currencyCode": "BRL",
+                  "creditCardMetadata": {"billId": "oct"}}
+        txs = self._fetch(bills, credit)
+        assert [t.payment_date for t in txs] == [date(2026, 10, 1)]
+
+    def test_unknown_bill_id_keeps_the_original_date(self):
+        bills = [{"id": "oct", "dueDate": "2026-10-08T00:00:00.000Z",
+                  "billClosingDate": "2026-10-01T00:00:00.000Z"}]
+        credit = {"id": "refund", "date": "2026-01-26T03:00:00.000Z", "description": "Refund",
+                  "amount": -159.66, "type": "CREDIT", "status": "POSTED", "currencyCode": "BRL",
+                  "creditCardMetadata": {"billId": "unknown"}}
+        txs = self._fetch(bills, credit)
+        assert [t.payment_date for t in txs] == [date(2026, 1, 26)]
 
 
 # ── should_import ─────────────────────────────────────────────────────────────

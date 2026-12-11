@@ -218,7 +218,12 @@ Open Finance flow; see [History & context](#history--context)):
   payee/encoding cleanup, and per-user timezone for payment dates. On the credit-card side,
   invoice *payments* (`categoryId == "05100000"` or "pagamento recebido") are dropped so card
   spend isn't double counted — the same category is kept on the checking-account side, where
-  it's a real cash outflow (boleto payment, automatic debit).
+  it's a real cash outflow (boleto payment, automatic debit). Card *credits* (refunds, estornos)
+  are dated by the bill they belong to when Pluggy reports them late: the bill is read from
+  `creditCardMetadata.billId`, a credit inside that bill's cycle keeps its own date, and one
+  dated before the cycle moves to the first of the bill's month — so a backdated refund isn't
+  filed in the month of the purchase it reverses (and isn't dropped by the connector's
+  `import_from` floor).
 - **`sync.py`** — multi-tenant sync CLI:
   ```bash
   python -m src.sources.pluggy.sync --mode daily [--dry-run]

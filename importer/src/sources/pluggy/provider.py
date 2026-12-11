@@ -247,6 +247,18 @@ def _bill_closings(bills: list[dict]) -> list[tuple[date, date]]:
     return sorted(pairs)
 
 
+def _bill_due_dates(bills: list[dict]) -> dict[str, date]:
+    """Bill id → due date. Lets a transaction be placed by the bill it belongs to
+    when Pluggy leaves billForecastDate empty. Bills without due date are skipped."""
+    dues = {}
+    for b in bills:
+        try:
+            dues[b["id"]] = date.fromisoformat(b["dueDate"][:10])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return dues
+
+
 def _cycle_start(forecast_year: int, forecast_month: int, closings: list[tuple[date, date]]) -> date | None:
     """Closing date of the latest bill due before the forecast month: the cycle of the
     forecast bill starts there. The forecast bill itself is not listed while it is open."""
@@ -256,21 +268,34 @@ def _cycle_start(forecast_year: int, forecast_month: int, closings: list[tuple[d
 
 
 def _payment_date_for_credit(
-    tx_date: date, meta: dict, closings: list[tuple[date, date]] | None = None
+    tx_date: date,
+    meta: dict,
+    closings: list[tuple[date, date]] | None = None,
+    bill_due: date | None = None,
 ) -> date:
     """For CREDIT transactions, Pluggy sets date=purchase_date for installment
     roundings even when they land on a later bill. Use billForecastDate to
     correct the month when the two disagree.
 
-    A credit dated inside the forecast bill's own cycle (on/after the previous
-    closing) is a plain refund, not a retroactive rounding: keep its date, or it
-    would be pushed into the future while the bill is open and dropped."""
+    A credit dated inside the bill's own cycle (on/after the previous closing) is a
+    plain refund, not a retroactive rounding: keep its date, or it would be pushed
+    into the future while the bill is open and dropped.
+
+    Pluggy drops billForecastDate on credits it only reports later — a refund or
+    estorno attached to a bill months after the purchase it reverses. The bill is
+    still known through creditCardMetadata.billId, so when the forecast is missing
+    the bill's own month is used instead. Keeping `tx_date` there would leave the
+    credit dated at the original purchase, usually before the connector's import
+    floor, and the row would be dropped on the way in."""
     forecast = meta.get("billForecastDate")  # "YYYY-MM" or None
-    if not forecast:
-        return tx_date
-    try:
-        fy, fm = int(forecast[:4]), int(forecast[5:7])
-    except (ValueError, IndexError):
+    if forecast:
+        try:
+            fy, fm = int(forecast[:4]), int(forecast[5:7])
+        except (ValueError, IndexError):
+            return tx_date
+    elif bill_due:
+        fy, fm = bill_due.year, bill_due.month
+    else:
         return tx_date
     if (tx_date.year, tx_date.month) == (fy, fm):
         return tx_date
@@ -282,14 +307,17 @@ def _payment_date_for_credit(
 
 
 def to_pfm_transaction(
-    tx: dict, tz: str | None = None, closings: list[tuple[date, date]] | None = None
+    tx: dict,
+    tz: str | None = None,
+    closings: list[tuple[date, date]] | None = None,
+    bill_due: date | None = None,
 ) -> PfmTransaction:
     """Map a Pluggy transaction dict to a PfmTransaction."""
     meta = tx.get("creditCardMetadata") or {}
     tx_date = _parse_date(tx["date"], tz)
 
     if tx.get("type") == "CREDIT":
-        payment_date = _payment_date_for_credit(tx_date, meta, closings)
+        payment_date = _payment_date_for_credit(tx_date, meta, closings, bill_due)
     else:
         payment_date = tx_date
 
@@ -324,7 +352,8 @@ class PluggyProvider(BaseProvider):
     def __init__(self, client_id: str, client_secret: str, tz: str | None = None):
         self._tz = tz
         self._api_key = _get_api_key(client_id, client_secret)
-        self._closings: dict[str, list[tuple[date, date]] | None] = {}
+        # per account: (closings, due date by bill id) or None when /bills is unavailable
+        self._bill_tables: dict[str, tuple[list[tuple[date, date]], dict[str, date]] | None] = {}
 
     def get_api_key(self) -> str:
         return self._api_key
@@ -332,15 +361,19 @@ class PluggyProvider(BaseProvider):
     def fetch_bills_for_account(self, account_id: str) -> list[dict]:
         return fetch_bills(account_id, self._api_key)
 
-    def _closings_for(self, account_id: str) -> list[tuple[date, date]] | None:
-        """Bill closings of a card, fetched once per account. None if /bills is unavailable."""
-        if account_id not in self._closings:
+    def _bill_tables_for(
+        self, account_id: str
+    ) -> tuple[list[tuple[date, date]], dict[str, date]] | None:
+        """Bill closings and due dates of a card, fetched once per account.
+        None if /bills is unavailable."""
+        if account_id not in self._bill_tables:
             try:
-                self._closings[account_id] = _bill_closings(self.fetch_bills_for_account(account_id))
+                bills = self.fetch_bills_for_account(account_id)
+                self._bill_tables[account_id] = (_bill_closings(bills), _bill_due_dates(bills))
             except (urllib.error.URLError, ValueError) as exc:
                 logger.warning("Could not fetch bills for %s: %s", account_id, exc)
-                self._closings[account_id] = None
-        return self._closings[account_id]
+                self._bill_tables[account_id] = None
+        return self._bill_tables[account_id]
 
     def fetch_transactions(
         self,
@@ -356,7 +389,8 @@ class PluggyProvider(BaseProvider):
         raw = fetch_transactions_page(
             account_id, self._api_key, date_from=date_from, created_at_from=created_at_from
         )
-        closings = self._closings_for(account_id) if account_type != "bank" else None
+        bills = self._bill_tables_for(account_id) if account_type != "bank" else None
+        closings, bill_dues = bills if bills else (None, {})
         result = []
         for tx in raw:
             tx_date = _parse_date(tx.get("date"), self._tz)
@@ -375,7 +409,10 @@ class PluggyProvider(BaseProvider):
                 if account_type == "bank":
                     pfm_tx = to_pfm_transaction_bank(tx, tz=self._tz)
                 else:
-                    pfm_tx = to_pfm_transaction(tx, tz=self._tz, closings=closings)
+                    bill_id = (tx.get("creditCardMetadata") or {}).get("billId")
+                    pfm_tx = to_pfm_transaction(
+                        tx, tz=self._tz, closings=closings, bill_due=bill_dues.get(bill_id)
+                    )
             except ValueError as e:
                 logger.warning("Skipping transaction: %s", e)
                 continue
