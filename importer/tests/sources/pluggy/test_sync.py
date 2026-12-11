@@ -400,6 +400,39 @@ class TestSyncAccountImportAndState:
         assert len(called_txs) == 1
         assert called_txs[0].payment_date == date(2026, 8, 1)
 
+    def test_import_from_discard_is_logged(self, caplog):
+        import logging as _logging
+
+        early_tx = _make_pfm_tx(payment_date=date(2026, 1, 1), sid="pluggy:early")
+        recent_tx = _make_pfm_tx(payment_date=date(2026, 8, 1), sid="pluggy:recent")
+        provider = _make_provider(transactions=[early_tx, recent_tx])
+
+        with patch("src.sources.pluggy.sync._db") as mock_db, \
+             patch("src.sources.pluggy.sync.import_service") as mock_import:
+            _db_with(mock_db)
+            with caplog.at_level(_logging.WARNING, logger="src.sources.pluggy.sync"):
+                sync_account(_make_account("bank"), provider, date(2026, 6, 1),
+                             mode="daily", dry_run=False)
+
+        assert any("discarded 1" in rec.message for rec in caplog.records)
+        called_txs = mock_import.import_batch.call_args[0][1]
+        assert [t.payment_date for t in called_txs] == [date(2026, 8, 1)]
+
+    def test_no_discard_warning_when_all_rows_pass_the_floor(self, caplog):
+        import logging as _logging
+
+        recent_tx = _make_pfm_tx(payment_date=date(2026, 8, 1), sid="pluggy:recent")
+        provider = _make_provider(transactions=[recent_tx])
+
+        with patch("src.sources.pluggy.sync._db") as mock_db, \
+             patch("src.sources.pluggy.sync.import_service"):
+            _db_with(mock_db)
+            with caplog.at_level(_logging.WARNING, logger="src.sources.pluggy.sync"):
+                sync_account(_make_account("bank"), provider, date(2026, 6, 1),
+                             mode="daily", dry_run=False)
+
+        assert not caplog.records
+
 
 class TestSyncAccountDateFromOverride:
     """Manual 'resync from date' — date-only fetch, never advances the marker."""

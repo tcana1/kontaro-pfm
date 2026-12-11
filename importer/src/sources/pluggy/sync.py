@@ -21,6 +21,7 @@ Env vars (required):
 """
 
 import argparse
+import logging
 import sys
 import urllib.error
 from datetime import date, datetime, timedelta, timezone
@@ -29,6 +30,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent.parent.parent.parent / ".env")
+
+logger = logging.getLogger(__name__)
 
 from src import context
 from src.database import db_handler as _db
@@ -133,7 +136,19 @@ def sync_account(
         raise RuntimeError("Network error connecting to Pluggy") from exc
 
     if import_from:
-        txs = [tx for tx in txs if tx.payment_date >= import_from]
+        kept = [tx for tx in txs if tx.payment_date >= import_from]
+        discarded = [tx for tx in txs if tx.payment_date < import_from]
+        if discarded:
+            # A late-reported row whose bill could not be determined lands here
+            # (see provider._payment_date_for_credit): fetched, then silently
+            # thrown away. Surface it so the gap is visible in the logs.
+            oldest = min(discarded, key=lambda t: t.payment_date)
+            logger.warning(
+                "%s: import_from floor discarded %d fetched row(s) dated before %s "
+                "(oldest: %s %s)",
+                account_slug, len(discarded), import_from, oldest.payment_date, oldest.payee,
+            )
+        txs = kept
 
     if txs:
         account_id = _db.get_account_id_by_slug_or_fail(account_slug)
